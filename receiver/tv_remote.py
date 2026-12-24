@@ -45,6 +45,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import app_source  # noqa: E402  (the keys sent by the app on the TV)
+import tv_nav  # noqa: E402  (smart arrows and the gtk: actions)
 
 LINE = re.compile(r"/dev/input/event\d+:\s+EV_KEY\s+(KEY_\w+)\s+(DOWN|UP)\b")
 APP_BLIND_KEYS = {"KEY_FILE"}   # the mic key: Android handles it before the app can see it, only adb getevent does
@@ -56,6 +57,25 @@ STATE_DIR = Path(os.environ.get("CEC_STATE_DIR", Path.home() / "cec-over-lan"))
 KEYMAP_FILE = STATE_DIR / "keymap.json"
 DRYRUN_FILE = STATE_DIR / "dry-run"
 POINTER_FILE = STATE_DIR / "pointer-visible"
+NAV_OFF_FILE = STATE_DIR / "smart-arrows-off"   # while it exists the arrows are not helped in GTK windows
+INFO_FILE = STATE_DIR / "info.json"   # {"enabled": bool, "seconds": int}; seconds 0 = stays until the key is pressed again
+INFO_DEFAULT = {"enabled": True, "seconds": 8}
+
+
+def info_settings(path=None):
+    """The info key's settings from the file, with the defaults for whatever is missing or invalid."""
+    out = dict(INFO_DEFAULT)
+    try:
+        raw = json.loads(Path(path or INFO_FILE).read_text())
+    except (OSError, ValueError):
+        return out
+    if isinstance(raw, dict):
+        if isinstance(raw.get("enabled"), bool):
+            out["enabled"] = raw["enabled"]
+        s = raw.get("seconds")
+        if isinstance(s, int) and not isinstance(s, bool) and 0 <= s <= 600:
+            out["seconds"] = s
+    return out
 APP_DIRS = [Path("/usr/share/applications"), Path("/usr/local/share/applications"),
             Path.home() / ".local/share/applications",
             Path("/var/lib/flatpak/exports/share/applications"),
@@ -154,6 +174,12 @@ def parse_action(text):
     if text.startswith("mouse:"):
         name = text[6:].strip()
         return {"type": "mouse", "name": name} if name in MOUSE_NAMES else None
+    if text.startswith("gtk:"):
+        what = text[4:].strip()
+        return {"type": "gtk", "what": what} if what in tv_nav.GTK_ACTIONS else None
+    if text.startswith("panel:"):
+        app = text[6:].strip()
+        return {"type": "panel", "id": app} if DESKTOP_ID.match(app) else None
     if text.startswith("app:"):
         app = text[4:].strip()
         return {"type": "app", "id": app} if DESKTOP_ID.match(app) else None
@@ -173,6 +199,10 @@ def action_hint(text):
         return "a website is written url:http(s)://…"
     if t.startswith("osk:"):
         return "the only keyboard action is osk:toggle"
+    if t.startswith("gtk:"):
+        return "a GTK window action is gtk:<" + "|".join(tv_nav.GTK_ACTIONS) + ">"
+    if t.startswith("panel:"):
+        return "a side panel is written panel:<file>.desktop"
     if t.startswith("info:"):
         return "the only info action is info:show"
     if t.startswith("audio:"):
@@ -195,6 +225,10 @@ def action_to_text(action):
         return "+".join(action["keys"])
     if action["type"] == "app":
         return "app:" + action["id"]
+    if action["type"] == "panel":
+        return "panel:" + action["id"]
+    if action["type"] == "gtk":
+        return "gtk:" + action["what"]
     return "url:" + action["url"]
 
 
@@ -217,11 +251,15 @@ def desktop_path(app_id):
 
 
 _SESSION_ENV = {}
+_SESSION_ENV_AT = [-99.0]
 
 
 def session_env():
-    """Environment for launched GUI programs: the graphical session variables of systemd --user."""
-    if not _SESSION_ENV:
+    """Environment for launched GUI programs: the graphical session variables of systemd --user.
+    Read again every 30 s and preferred to the receiver's own: after a log out and a new log in
+    the old X authority file is gone and a window would not open."""
+    if not _SESSION_ENV or time.monotonic() - _SESSION_ENV_AT[0] > 30:
+        _SESSION_ENV_AT[0] = time.monotonic()
         env = dict(os.environ)
         try:
             out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True,
@@ -230,9 +268,10 @@ def session_env():
                 k, _, v = line.partition("=")
                 if k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
                          "XDG_CURRENT_DESKTOP", "XAUTHORITY"):
-                    env.setdefault(k, v)
+                    env[k] = v
         except (subprocess.TimeoutExpired, OSError):
             pass
+        _SESSION_ENV.clear()
         _SESSION_ENV.update(env)
     return _SESSION_ENV
 
@@ -325,17 +364,20 @@ def default_keymap(back_key="KEY_BACKSPACE"):
         "KEY_LEFT": {"tap": "KEY_LEFT"},
         "KEY_RIGHT": {"tap": "KEY_RIGHT"},
         "KEY_SELECT": {"tap": "KEY_ENTER"},
-        "KEY_BACK": {"tap": back_key},
-        "KEY_CHANNELUP": {"tap": "KEY_NEXTSONG"},
-        "KEY_CHANNELDOWN": {"tap": "KEY_PREVIOUSSONG"},
+        "KEY_BACK": {"tap": back_key, "apps": {GTK_ANY: {"tap": "gtk:back"}}},
+        # GTK windows: P+ / P- switch the page tab, red opens the "..." menu, green the "+" button
+        "KEY_CHANNELUP": {"tap": "KEY_NEXTSONG", "apps": {GTK_ANY: {"tap": "gtk:tab-next"}}},
+        "KEY_CHANNELDOWN": {"tap": "KEY_PREVIOUSSONG", "apps": {GTK_ANY: {"tap": "gtk:tab-prev"}}},
         "KEY_SEARCH": {"tap": "KEY_PLAYPAUSE"},
-        "KEY_STOPCD": {"tap": "KEY_HOMEPAGE"},
+        "KEY_STOPCD": {"tap": "KEY_HOMEPAGE", "apps": {GTK_ANY: {"tap": "gtk:menu"}}},
         # tap = GNOME overview (overlay-key 'Super')
         "KEY_SHUFFLE": {"tap": "KEY_LEFTMETA"},
-        "KEY_EJECTCD": {"long": "KEY_LEFTALT+KEY_F4", "hold": DEFAULT_HOLD},
+        "KEY_EJECTCD": {"long": "KEY_LEFTALT+KEY_F4", "hold": DEFAULT_HOLD,
+                        "apps": {GTK_ANY: {"tap": "gtk:add", "long": "KEY_LEFTALT+KEY_F4", "hold": DEFAULT_HOLD}}},
     }
 
 
+GTK_ANY = "@gtk"   # app exception text: any window with an application id (GTK apps), put it last
 APP_PATTERN = re.compile(r"^[^\x00-\x1f\x7f]{1,60}$")
 MAX_APP_RULES = 10
 
@@ -543,6 +585,8 @@ class InfoController:
         if self.active:
             self.proc.terminate()
             return "closing"
+        if not info_settings()["enabled"]:
+            return "disabled in the settings"
         self.proc = self.starter()
         return "opening"
 
@@ -565,9 +609,78 @@ class InfoController:
     def _start():
         env = dict(session_env())
         env["GDK_BACKEND"] = "x11"      # as the keyboard: an X11 window that never takes the focus
+        env["CEC_INFO_SECONDS"] = str(info_settings()["seconds"])
         return subprocess.Popen(scope_cmd([sys.executable, "-B", str(INFO_SCRIPT)]), env=env,
                                 start_new_session=True, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+PANEL_SIDE, PANEL_WIDTH = "right", 380     # a GTK4 / libadwaita app is narrow enough at this width for its mobile layout
+PANEL_WAIT_S = 8.0                         # how long a freshly launched app is waited for
+
+
+def focuspid(method, *args):
+    """Calls a method of the GNOME Shell extension "focuspid"; its answer as text, or None."""
+    try:
+        r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.claude.FocusPid",
+                            "--object-path", "/org/claude/FocusPid", "--method",
+                            "org.claude.FocusPid." + method, *map(str, args)],
+                           capture_output=True, text=True, timeout=1.5, env=session_env())
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+class PanelController:
+    """One app window shown as a narrow side panel over the app in front (focuspid SetPanel / HidePanel).
+    The panel has the keyboard focus, so the arrows, OK and Back reach it through the normal mapping;
+    only Exit (and the same action again) close it. An app that is not running is started first."""
+
+    def __init__(self, show=None, hide=None, starter=None, wait_s=PANEL_WAIT_S):
+        self.app = None   # desktop id of the app shown as the panel
+        self.show = show or (lambda app_id: "true" in (focuspid("SetPanel", app_id, PANEL_SIDE, PANEL_WIDTH) or ""))
+        self.hide = hide or (lambda app_id: focuspid("HidePanel", app_id))
+        self.starter = starter or (lambda desktop_id: launch({"type": "app", "id": desktop_id}))
+        self.wait_s = wait_s
+
+    @property
+    def active(self):
+        return self.app is not None
+
+    def toggle(self, desktop_id):
+        if self.app == desktop_id:
+            self.close()
+            return "closing"
+        self.close()
+        self.app = desktop_id
+        threading.Thread(target=self._open, args=(desktop_id,), daemon=True).start()
+        return "opening"
+
+    def _open(self, desktop_id):
+        app_id = desktop_id[:-len(".desktop")]
+        if self.show(app_id):
+            return
+        self.starter(desktop_id)
+        deadline = time.monotonic() + self.wait_s
+        while self.app == desktop_id and time.monotonic() < deadline:
+            time.sleep(0.4)
+            if self.show(app_id):
+                return
+        if self.app == desktop_id:
+            self.app = None
+            print(f"[panel] {desktop_id} did not show a window", flush=True)
+
+    def close(self):
+        if self.app is not None:
+            self.hide(self.app[:-len(".desktop")])
+            self.app = None
+
+    def route(self, key):
+        """While the panel is open Exit closes it; the other keys go to the app as usual."""
+        if self.active and key == "KEY_EXIT":
+            self.close()
+            return "panel:close"
+        return None
 
 
 class Mouse:
@@ -832,7 +945,9 @@ def focus_label(f):
 class Router:
     """Turns remote key events into injected keys / launches following the keymap."""
 
-    def __init__(self, keymap, out, launcher=None, pointer=None, focus=None, osk=None, mouse=None, info=None):
+    def __init__(self, keymap, out, launcher=None, pointer=None, focus=None, osk=None, mouse=None, info=None,
+                 panel=None, nav=None):
+        self.nav = nav
         self.keymap = keymap
         self.out = out
         self.pointer = pointer
@@ -840,6 +955,7 @@ class Router:
         self.osk = osk
         self.mouse = mouse
         self.info = info
+        self.panel = panel
         self.mouse_keys = set()  # remote keys whose mouse action is running
         self.active_entry = {}  # remote key -> the entry chosen at DOWN (used again at UP)
         self.launcher = launcher or (lambda action: launch(action, out.is_dry()))
@@ -896,6 +1012,32 @@ class Router:
                 return
             self.last_launch["info"] = now
             print(f"[info] {self.info.toggle()}", flush=True)
+            return
+        if action["type"] == "gtk":
+            f = self.focus.current() if self.focus is not None else None
+            if getattr(self.out, "is_dry", lambda: False)():
+                print(f"[gtk] would do {action['what']} in the focused window", flush=True)
+            elif f and f["pid"] and f["app_id"]:
+                what = action["what"]
+
+                def run():
+                    res = tv_nav.gtk_action(f["pid"], what)
+                    print(f"[gtk] {what}: {res}", flush=True)
+                    if what == "back" and res.startswith("no "):
+                        self._click(["KEY_BACKSPACE"])      # no back button in the window: what Back did before
+                threading.Thread(target=run, daemon=True).start()
+            return
+        if action["type"] == "panel":
+            if self.panel is None:
+                return
+            if getattr(self.out, "is_dry", lambda: False)():
+                print(f"[panel] would show or hide {action['id']} as a side panel", flush=True)
+                return
+            now = time.monotonic()
+            if now - self.last_launch.get("panel", -99) < 0.8:
+                return
+            self.last_launch["panel"] = now
+            print(f"[panel] {self.panel.toggle(action['id'])} {action['id']}", flush=True)
             return
         if action["type"] == "audio":
             if getattr(self.out, "is_dry", lambda: False)():
@@ -979,6 +1121,10 @@ class Router:
             routed = self.info.route(key)  # info panel open: left / right change the source
             if routed:
                 return routed
+        if self.panel is not None:
+            routed = self.panel.route(key)  # side panel open: Exit closes it, the rest reaches the app
+            if routed:
+                return routed
         entry = self.keymap.get(key)
         if not entry:
             return "unmapped"
@@ -1009,6 +1155,7 @@ class Router:
                     self.out.key(n, 1)
                 self.holds[key] = entry["tap"]["keys"]
                 self._after_keys(entry["tap"]["keys"])
+                self._smart_arrow(entry["tap"]["keys"])
             elif entry["tap"]["type"] == "mouse" and self.mouse is not None:
                 self.mouse.start(key, entry["tap"]["name"])
                 self.mouse_keys.add(key)
@@ -1016,6 +1163,17 @@ class Router:
                 self._perform(entry["tap"])
             return "tap:" + brief(entry["tap"]) + suffix
         return "none"
+
+    ARROWS = {"KEY_UP": "up", "KEY_DOWN": "down", "KEY_LEFT": "left", "KEY_RIGHT": "right"}
+
+    def _smart_arrow(self, names):
+        """An arrow went to a GTK window (one with an application id): let tv_nav fix the focus if GTK left it."""
+        if self.nav is None or len(names) != 1 or names[0] not in self.ARROWS or self.focus is None \
+                or getattr(self.out, "is_dry", lambda: False)():
+            return
+        f = self.focus.current()
+        if f and f["pid"] and f["app_id"]:
+            self.nav.after_arrow(f["pid"], self.ARROWS[names[0]])
 
     def _resolve(self, entry):
         """Apply the app exceptions of an entry: returns (entry to use, matching text or None)."""
@@ -1026,7 +1184,7 @@ class Router:
             return entry, None
         blob = focus_text(f)
         for pattern, override in entry["apps"]:
-            if match_form(pattern) in blob:
+            if (pattern == GTK_ANY and f["app_id"]) or match_form(pattern) in blob:
                 return override, pattern
         return entry, None
 
@@ -1060,6 +1218,8 @@ class Router:
             self.info.toggle()
         if self.osk is not None and self.osk.active:
             self.osk.toggle()
+        if self.panel is not None:
+            self.panel.close()
 
     def release_all(self):
         with self.lock:
@@ -1227,7 +1387,8 @@ def run(args):
     if not args.no_hide_pointer:
         pointer = Pointer(out, KeepPointerFlag(args.pointer_file), mouse_dev, args.pointer_corner)
     router = Router(keymap, out, pointer=pointer, focus=Focus(), osk=OskController(),
-                    mouse=Mouse(out, mouse_dev), info=InfoController())
+                    mouse=Mouse(out, mouse_dev), info=InfoController(), panel=PanelController())
+    router.nav = tv_nav.NavController(router._click, enabled=lambda: not NAV_OFF_FILE.exists())
     gate = Gate(args, router)
     current = {"proc": None}
 

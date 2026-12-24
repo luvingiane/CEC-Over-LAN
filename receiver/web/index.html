@@ -291,6 +291,22 @@
   </div>
 
   <div class="card">
+    <h2>Arrows in GTK apps</h2>
+    <label class="radio"><input type="checkbox" id="navCb">
+      <span><b>Smart arrows</b>: in GTK / libadwaita windows (Settings, Podcasts...) an arrow that GTK leaves without moving the focus goes to the nearest widget in that direction, so the arrows are enough and Tab is not needed. Not applied while a text field has the focus.</span></label>
+    <div class="msg" id="mNav"></div>
+  </div>
+
+  <div class="card">
+    <h2>Info key</h2>
+    <label class="radio"><input type="checkbox" id="infoCb">
+      <span><b>The info panel is on</b>: the button bound to "Info panel" opens it.</span></label>
+    <label for="infoSec">Seconds it stays (0 = until you press the button again)</label>
+    <input type="number" id="infoSec" min="0" max="600" step="1" inputmode="numeric">
+    <div class="msg" id="mInfo"></div>
+  </div>
+
+  <div class="card">
     <h2>Receiver service</h2>
     <div class="grid">
       <button class="alt" data-svc="restart">Restart</button>
@@ -354,6 +370,8 @@ async function refresh() {
     $('pScreen').title = 'Is this machine on the TV screen: ' + s.on_screen;
     $('pDry').hidden = !s.dry_run;
     if (document.activeElement !== $('ptrCb')) $('ptrCb').checked = !!s.hide_pointer;
+    if (document.activeElement !== $('navCb')) $('navCb').checked = s.smart_arrows !== false;
+    if (s.info && document.activeElement !== $('infoSec')) { $('infoCb').checked = !!s.info.enabled; $('infoSec').value = s.info.seconds; }
     if (document.activeElement !== $('dryCb')) $('dryCb').checked = !!s.dry_run;
     $('mDry').textContent = s.dry_run ? 'Dry run is ON: buttons do nothing on the machine.' : 'Dry run is OFF: buttons are applied for real.';
     $('mDry').className = 'msg ' + (s.dry_run ? 'good' : 'warn');
@@ -378,6 +396,21 @@ $('ptrCb').onchange = async () => {
         if (!r.ok) $('ptrCb').checked = !want; } catch (e) { $('ptrCb').checked = !want; }
   refresh();
 };
+async function saveInfo() {
+  const seconds = parseInt($('infoSec').value, 10);
+  try { const r = await api('/api/info', { enabled: $('infoCb').checked, seconds: Number.isNaN(seconds) ? -1 : seconds });
+        $('mInfo').textContent = r.message || ''; $('mInfo').className = 'msg ' + (r.ok ? 'good' : 'warn'); } catch (e) { $('mInfo').textContent = e.message; }
+  refresh();
+}
+$('navCb').onchange = async () => {
+  const want = $('navCb').checked;
+  try { const r = await api('/api/nav', { on: want });
+        $('mNav').textContent = r.message || ''; $('mNav').className = 'msg ' + (r.ok ? 'good' : 'warn');
+        if (!r.ok) $('navCb').checked = !want; } catch (e) { $('navCb').checked = !want; }
+  refresh();
+};
+$('infoCb').onchange = saveInfo;
+$('infoSec').onchange = saveInfo;
 $('dryCb').onchange = async () => {
   const want = $('dryCb').checked;
   try { const r = await api('/api/dryrun', { on: want }); if (!r.ok) { $('dryCb').checked = !want; } } catch (e) { $('dryCb').checked = !want; }
@@ -423,6 +456,8 @@ function describe(v) {
   if (v === 'audio:next') return 'Next audio output';
   if (v.startsWith('mouse:')) return 'Mouse: ' + (MOUSE.find(m => m[0] === v.slice(6)) || [0, v.slice(6)])[1].toLowerCase();
   if (v.startsWith('app:')) return 'App: ' + appName(v.slice(4));
+  if (v.startsWith('panel:')) return 'Side panel: ' + appName(v.slice(6));
+  if (v.startsWith('gtk:')) return 'GTK window: ' + (GTKA.find(g => g[0] === v.slice(4)) || [0, v.slice(4)])[1].toLowerCase();
   if (v.startsWith('url:')) return 'Website: ' + v.slice(4);
   return friendlyKeys(v);
 }
@@ -436,26 +471,29 @@ const friendlyKeys = v => v.split('+').map(p => { const n = p.trim().replace(/^K
 const MOUSE = [['left', 'Left click'], ['right', 'Right click'], ['middle', 'Middle click'],
   ['move-up', 'Move up'], ['move-down', 'Move down'], ['move-left', 'Move left'], ['move-right', 'Move right'],
   ['scroll-up', 'Scroll up'], ['scroll-down', 'Scroll down']];
-const MOUSE_HELP = 'Held button: a click button stays pressed (drag), movement and scrolling repeat while the remote button is held, and movement speeds up.';
-const typeOf = v => v === 'osk:toggle' ? 'osk' : v === 'info:show' ? 'info' : v === 'audio:next' ? 'audio' : (v || '').startsWith('mouse:') ? 'mouse' : (v || '').startsWith('app:') ? 'app' : (v || '').startsWith('url:') ? 'url' : 'keys';
+const PANEL_HELP = 'Shows the app as a narrow panel over the app in front (it is started if it is not running). While it is open the arrows, OK and Back go to it; Exit or the same button closes it. Works for GTK4 / libadwaita apps.';
+const GTKA = [['back', 'Back button'], ['menu', 'The "…" menu'], ['add', 'The "+" button'], ['tab-next', 'Next tab'], ['tab-prev', 'Previous tab']];
+const GTK_HELP = 'Acts on the header bar and the tabs of the window in front (GTK / libadwaita apps): opens the menu, presses the add button or switches the tab. Nothing happens in other windows.';
+const MOUSE_HELP ='Held button: a click button stays pressed (drag), movement and scrolling repeat while the remote button is held, and movement speeds up.';
+const typeOf = v => v === 'osk:toggle' ? 'osk' : v === 'info:show' ? 'info' : v === 'audio:next' ? 'audio' : (v || '').startsWith('mouse:') ? 'mouse' : (v || '').startsWith('app:') ? 'app' : (v || '').startsWith('panel:') ? 'panel' : (v || '').startsWith('gtk:') ? 'gtk' : (v || '').startsWith('url:') ? 'url' : 'keys';
 
 // An action editor: type selector + the matching control. Calls onChange(textValue).
 function actionEditor(value, onChange) {
   const holder = el('div');
   const type = el('select');
-  [['keys', 'Keys'], ['app', 'App'], ['url', 'Website'], ['osk', 'Keyboard'], ['info', 'Info panel'], ['audio', 'Audio output'], ['mouse', 'Mouse']].forEach(([v, t]) => type.append(el('option', { value: v, textContent: t })));
+  [['keys', 'Keys'], ['app', 'App'], ['panel', 'Side panel'], ['gtk', 'GTK window'], ['url', 'Website'], ['osk', 'Keyboard'], ['info', 'Info panel'], ['audio', 'Audio output'], ['mouse', 'Mouse']].forEach(([v, t]) => type.append(el('option', { value: v, textContent: t })));
   type.value = typeOf(value);
   function control() {
     holder.textContent = '';
     const t = type.value;
-    if (t === 'app') {
+    if (t === 'app' || t === 'panel') {
       const sel = el('select');
       sel.append(el('option', { value: '', textContent: '— choose an application —' }));
-      const cur = (value || '').startsWith('app:') ? value.slice(4) : '';
+      const cur = (value || '').startsWith(t + ':') ? value.slice(t.length + 1) : '';
       const list = APPS.slice(); if (cur && !APPS.some(a => a.id === cur)) list.push({ id: cur, name: cur });
       list.forEach(a => sel.append(el('option', { value: a.id, textContent: a.name })));
       sel.value = cur;
-      sel.onchange = () => { value = sel.value ? 'app:' + sel.value : ''; onChange(value); };
+      sel.onchange = () => { value = sel.value ? t + ':' + sel.value : ''; onChange(value); };
       holder.append(sel);
     } else if (t === 'mouse') {
       const sel = el('select');
@@ -464,6 +502,13 @@ function actionEditor(value, onChange) {
       sel.value = (value || '').startsWith('mouse:') ? value.slice(6) : '';
       sel.onchange = () => { value = sel.value ? 'mouse:' + sel.value : ''; onChange(value); };
       holder.append(sel);
+    } else if (t === 'gtk') {
+      const sel = el('select');
+      sel.append(el('option', { value: '', textContent: '— choose —' }));
+      GTKA.forEach(([id, name]) => sel.append(el('option', { value: id, textContent: name })));
+      sel.value = (value || '').startsWith('gtk:') ? value.slice(4) : '';
+      sel.onchange = () => { value = sel.value ? 'gtk:' + sel.value : ''; onChange(value); };
+      holder.append(sel, el('div', { className: 'hint', textContent: GTK_HELP }));
     } else if (t === 'info') {
       holder.append(el('div', { className: 'hint', textContent: 'Shows a panel on the screen for a few seconds: what is playing, the window in front, uptime, CPU, memory, disk, connected controllers.' }));
     } else if (t === 'audio') {
@@ -546,7 +591,7 @@ function rowsToPayload(src) {
   Object.keys(src).forEach(k => { const r = src[k]; const item = entryToPayload(r);
     const apps = {};
     (r.apps || []).forEach(ex => { const sub = entryToPayload(ex); if (ex.match && (sub.tap || sub.long)) apps[ex.match] = sub; });
-    if (Object.keys(apps).length) item.apps = apps;
+    if (Object.keys(apps).length) { if (apps['@gtk']) { const g = apps['@gtk']; delete apps['@gtk']; apps['@gtk'] = g; } item.apps = apps; }
     if (item.tap || item.long) keys[k] = item; });
   return keys;
 }
@@ -694,6 +739,7 @@ function wizAssign(key) {
   if (cur) { W.msg = `${labelOf(key)} is already used for "${W.owner[key + '|' + slot]}". Press another button, or Skip.`; wizRenderAssign(); return; }
   const e = W.assigned[key] = W.assigned[key] || {};
   e[slot] = a.target; if (slot === 'long') e.hold = String(a.hold || 3);
+  Object.keys(a.apps || {}).forEach(m => { e.apps = (e.apps || []).filter(x => x.match !== m); e.apps.push({ match: m, tap: a.apps[m], long: '', hold: '' }); });
   W.owner[key + '|' + slot] = a.label; W.done[a.id] = { key, slot }; W.lastAccept = Date.now();
   W.msg = `✓ ${labelOf(key)} → ${a.label}`; W.i++;
   if (W.i >= W.queue.length) wizGo(3); else wizRenderAssign();
@@ -746,7 +792,7 @@ function wizRenderReview() {
     const t = el('table'); t.append(el('tr', {}, el('th', { textContent: 'Remote button' }), el('th', { textContent: 'Tap' }), el('th', { textContent: 'Long press' })));
     keys.forEach(k => { const e = W.assigned[k];
       t.append(el('tr', {}, el('td', { textContent: labelOf(k) }), el('td', { textContent: describe(e.tap) }),
-        el('td', { textContent: e.long ? describe(e.long) + ` (${e.hold || 3} s)` : '' }))); });
+        el('td', { textContent: (e.long ? describe(e.long) + ` (${e.hold || 3} s)` : '') + (e.apps || []).map(x => ` · in ${x.match === '@gtk' ? 'GTK apps' : x.match}: ${describe(x.tap)}`).join('') }))); });
     box.append(t);
   }
   if (W.dry) box.append(el('div', { className: 'msg good', textContent: 'Test run: this is what would be saved. Nothing will be written.' }));
@@ -760,7 +806,8 @@ function wizRenderReview() {
     if (!keys.length) return;
     const base = W.mode === 'merge' ? JSON.parse(JSON.stringify(rows)) : {};
     keys.forEach(k => { const e = W.assigned[k]; const r = base[k] = base[k] || { tap: '', long: '', hold: '' };
-      if (e.tap) r.tap = e.tap; if (e.long) { r.long = e.long; r.hold = e.hold || ''; } });
+      if (e.tap) r.tap = e.tap; if (e.long) { r.long = e.long; r.hold = e.hold || ''; }
+      (e.apps || []).forEach(x => { r.apps = (r.apps || []).filter(y => y.match !== x.match); r.apps.push(x); }); });
     save.disabled = true; out.textContent = 'Saving…';
     try { const r = await api('/api/keymap', { keys: rowsToPayload(base) });
       if (r.ok) { rows = base; renderRows(); wizGo(5); return; }
@@ -1086,15 +1133,22 @@ function renderSheet() {
   const val = entry[SH.slot] || '';
   const type = SH.type || (val ? typeOf(val) : 'none');
   const setVal = v => { entry[SH.slot] = v; };
-  s.append(seg([['keys', 'Keys'], ['app', 'App'], ['url', 'Website'], ['osk', 'Keyboard'], ['info', 'Info panel'], ['audio', 'Audio output'], ['mouse', 'Mouse'], ['none', 'Nothing']], type, t => {
+  s.append(seg([['keys', 'Keys'], ['app', 'App'], ['panel', 'Side panel'], ['gtk', 'GTK window'], ['url', 'Website'], ['osk', 'Keyboard'], ['info', 'Info panel'], ['audio', 'Audio output'], ['mouse', 'Mouse'], ['none', 'Nothing']], type, t => {
     SH.type = t; if (t === 'osk') setVal('osk:toggle'); else if (t === 'info') setVal('info:show'); else if (t === 'audio') setVal('audio:next'); else if (t === 'none') setVal(''); else if (!val || typeOf(val) !== t) setVal('');
     renderSheet(); }));
 
   if (type === 'keys') sheetKeys(s, val, setVal);
   else if (type === 'app') sheetApps(s, val, setVal);
+  else if (type === 'panel') { s.append(el('div', { className: 'hint', textContent: PANEL_HELP })); sheetApps(s, val, setVal, 'panel'); }
   else if (type === 'url') sheetUrl(s, val, setVal);
   else if (type === 'info') s.append(el('div', { className: 'hint', textContent: 'Shows a panel on the screen for a few seconds: what is playing, the window in front, uptime, CPU, memory, disk, connected controllers.' }));
   else if (type === 'audio') s.append(el('div', { className: 'hint', textContent: 'Switches to the next audio output (HDMI, a Bluetooth speaker...) and moves what is playing to it.' }));
+  else if (type === 'gtk') {
+    const keys = el('div', { className: 'keys' });
+    GTKA.forEach(([id, name]) => { const b = el('button', { textContent: name, className: val === 'gtk:' + id ? 'on' : '' });
+      b.onclick = () => { setVal('gtk:' + id); renderSheet(); }; keys.append(b); });
+    s.append(keys, el('div', { className: 'hint', textContent: GTK_HELP }));
+  }
   else if (type === 'mouse') sheetMouse(s, val, setVal);
   else if (type === 'osk') s.append(el('div', { className: 'hint', textContent: 'Opens or closes the on-screen keyboard. While it is open the arrows move, OK types, Back deletes, Exit closes.' }));
   else s.append(el('div', { className: 'hint', textContent: SH.slot === 'tap' ? 'This button does nothing on the machine when tapped.' : 'No long-press action.' }));
@@ -1145,14 +1199,14 @@ function sheetKeys(s, val, setVal) {
   s.append(grid);
   s.append(btn('Clear', () => set([], ''), true));
 }
-function sheetApps(s, val, setVal) {
-  const cur = val.startsWith('app:') ? val.slice(4) : '';
+function sheetApps(s, val, setVal, kind = 'app') {
+  const cur = val.startsWith(kind + ':') ? val.slice(kind.length + 1) : '';
   const f = el('input', { placeholder: 'search apps', value: SH.filter, autocomplete: 'off' });
   const list = el('div', { className: 'applist' });
   const draw = () => { list.textContent = '';
     APPS.filter(a => a.name.toLowerCase().includes(SH.filter.toLowerCase())).forEach(a => {
       const b = el('button', { className: a.id === cur ? 'on' : '', textContent: (a.id === cur ? '✓ ' : '') + a.name });
-      b.onclick = () => { setVal('app:' + a.id); renderSheet(); }; list.append(b); });
+      b.onclick = () => { setVal(kind + ':' + a.id); renderSheet(); }; list.append(b); });
     if (!list.children.length) list.append(el('div', { className: 'hint', textContent: 'No application matches.' })); };
   f.oninput = () => { SH.filter = f.value; draw(); };
   draw(); s.append(f, list);

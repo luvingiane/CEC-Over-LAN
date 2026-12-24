@@ -1564,5 +1564,189 @@ class AudioOutput(unittest.TestCase):
         self.assertIsNone(core.audio_next(self.runner("hdmi", sinks="not json")))
 
 
+class InfoSettings(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "info.json"
+
+    def test_defaults_and_invalid_values(self):
+        self.assertEqual(core.info_settings(self.path), {"enabled": True, "seconds": 8})
+        self.path.write_text('{"enabled": false, "seconds": 0}')
+        self.assertEqual(core.info_settings(self.path), {"enabled": False, "seconds": 0})
+        self.path.write_text('{"enabled": "no", "seconds": 9999}')          # nonsense falls back to the defaults
+        self.assertEqual(core.info_settings(self.path), {"enabled": True, "seconds": 8})
+        self.path.write_text("not json")
+        self.assertEqual(core.info_settings(self.path), {"enabled": True, "seconds": 8})
+
+    def test_a_disabled_info_key_opens_nothing(self):
+        self.path.write_text('{"enabled": false, "seconds": 8}')
+        old, core.INFO_FILE = core.INFO_FILE, self.path
+        try:
+            c = core.InfoController(starter=lambda: self.fail("must not start"))
+            self.assertEqual(c.toggle(), "disabled in the settings")
+        finally:
+            core.INFO_FILE = old
+
+
+def wait_until(cond, timeout=3.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not cond():
+        time.sleep(0.02)
+
+
+class SidePanel(unittest.TestCase):
+    def make(self, shows):
+        """shows: the answers of SetPanel in order (the last one repeats)."""
+        calls = {"show": [], "hide": [], "start": []}
+
+        def show(app_id):
+            calls["show"].append(app_id)
+            return shows[min(len(calls["show"]) - 1, len(shows) - 1)]
+        c = core.PanelController(show=show, hide=calls["hide"].append, starter=calls["start"].append, wait_s=2)
+        return c, calls
+
+    def test_the_action_is_known(self):
+        self.assertEqual(core.parse_action("panel:org.gnome.Podcasts.desktop"),
+                         {"type": "panel", "id": "org.gnome.Podcasts.desktop"})
+        self.assertEqual(core.action_to_text({"type": "panel", "id": "a.desktop"}), "panel:a.desktop")
+        self.assertIsNone(core.parse_action("panel:podcasts"))
+
+    def test_a_running_app_is_shown_without_starting_it(self):
+        c, calls = self.make([True])
+        self.assertEqual(c.toggle("org.gnome.Podcasts.desktop"), "opening")
+        wait_until(lambda: calls["show"])
+        self.assertEqual(calls["show"], ["org.gnome.Podcasts"])
+        self.assertEqual(calls["start"], [])
+        self.assertEqual(c.toggle("org.gnome.Podcasts.desktop"), "closing")   # the same action again hides it
+        self.assertEqual(calls["hide"], ["org.gnome.Podcasts"])
+        self.assertFalse(c.active)
+
+    def test_an_app_that_is_not_running_is_started_and_waited_for(self):
+        c, calls = self.make([False, False, True])
+        c.toggle("org.gnome.Podcasts.desktop")
+        wait_until(lambda: len(calls["show"]) >= 3)
+        self.assertEqual(calls["start"], ["org.gnome.Podcasts.desktop"])
+        self.assertEqual(len(calls["show"]), 3)
+        self.assertTrue(c.active)
+
+    def test_an_app_that_never_shows_a_window_is_given_up(self):
+        c, calls = self.make([False])
+        c.wait_s = 0.5
+        c.toggle("org.gnome.Podcasts.desktop")
+        wait_until(lambda: not c.active)
+        self.assertFalse(c.active)
+
+    def test_only_exit_is_taken_and_the_rest_reaches_the_app(self):
+        c, calls = self.make([True])
+        self.assertIsNone(c.route("KEY_EXIT"))                        # closed: Exit is a normal key
+        c.toggle("org.gnome.Podcasts.desktop")
+        for key in ("KEY_UP", "KEY_SELECT", "KEY_BACK"):
+            self.assertIsNone(c.route(key))
+        self.assertEqual(c.route("KEY_EXIT"), "panel:close")
+        self.assertEqual(calls["hide"], ["org.gnome.Podcasts"])
+
+    def test_dry_run_only_says_what_it_would_do(self):
+        router, out, _ = make_router({"KEY_YELLOW": {"tap": "panel:org.gnome.Podcasts.desktop"}})
+        router.panel = types.SimpleNamespace(route=lambda k: None, toggle=lambda a: self.fail("dry run must not act"))
+        out.is_dry = lambda: True
+        router.on_event("KEY_YELLOW", "DOWN", True)
+        router.on_event("KEY_YELLOW", "UP", True)
+
+
+import tv_nav  # noqa: E402
+
+
+class SmartArrows(unittest.TestCase):
+    H1 = ("button", "Add", (10, 0, 34, 34))
+    H2 = ("toggle button", "Menu", (333, 0, 34, 34))
+    ROW1 = ("list item", "", (12, 111, 356, 80))
+    BTN1 = ("button", "Download", (312, 132, 34, 34))
+    ROW2 = ("list item", "", (12, 193, 356, 81))
+    BTN2 = ("button", "Download", (312, 214, 34, 34))
+    TAB = ("page tab", "New", (83, 882, 100, 40))
+
+    def cands(self):
+        return [self.H1, self.H2, self.ROW1, self.BTN1, self.ROW2, self.BTN2, self.TAB]
+
+    def test_the_nearest_widget_in_the_direction_is_picked(self):
+        c = self.cands()
+        self.assertEqual(tv_nav.pick_target(self.H1, c, "down"), self.ROW1)        # header -> content
+        self.assertEqual(tv_nav.pick_target(self.H2, c, "down"), self.BTN1)        # the button right below it
+        self.assertEqual(tv_nav.pick_target(self.ROW1, c, "down"), self.ROW2)
+        self.assertEqual(tv_nav.pick_target(self.BTN1, c, "down"), self.BTN2)      # same column
+        self.assertEqual(tv_nav.pick_target(self.ROW2, c, "up"), self.ROW1)
+        self.assertEqual(tv_nav.pick_target(self.H1, c, "right"), self.H2)
+        self.assertIsNone(tv_nav.pick_target(self.H1, c, "left"))                  # nothing there: stay
+        self.assertIsNone(tv_nav.pick_target(self.BTN2, c, "right"))
+
+    def test_with_no_usable_focus_it_starts_from_an_edge(self):
+        c = self.cands()
+        self.assertEqual(tv_nav.pick_target(None, c, "down"), self.H1)
+        self.assertEqual(tv_nav.pick_target(("scroll pane", "", (0, 46, 380, 839)), c, "up"), self.TAB)
+
+    def fake(self, start):
+        order = sorted(self.cands(), key=lambda x: (x[2][1], x[2][0]))
+        st = {"i": order.index(start), "tabs": 0}
+
+        def scan(pid):
+            return {"focus": order[st["i"]], "cands": order}
+
+        def press(names):
+            st["tabs"] += 1
+            st["i"] = max(0, min(len(order) - 1, st["i"] + (1 if names == ["KEY_TAB"] else -1)))
+        return tv_nav.NavController(press, scan=scan, settle_s=0), st, order
+
+    def test_a_stuck_arrow_is_finished_with_tab(self):
+        nav, st, order = self.fake(self.H1)
+        nav._run(1, "down")                          # first arrow: nothing to compare with, GTK is trusted
+        self.assertEqual(st["tabs"], 0)
+        nav._run(1, "down")                          # the focus did not move: Tab to the first row
+        self.assertEqual(order[st["i"]], self.ROW1)
+        self.assertEqual(st["tabs"], 2)
+
+    def test_a_focus_that_moved_is_left_alone(self):
+        nav, st, order = self.fake(self.ROW1)
+        nav._run(1, "down")
+        st["i"] += 1                                  # GTK moved it
+        nav._run(1, "down")
+        self.assertEqual(st["tabs"], 0)
+
+    def test_a_text_field_keeps_its_arrows(self):
+        entry = ("entry", "Search", (10, 50, 200, 30))
+        nav = tv_nav.NavController(lambda n: self.fail("must not press"),
+                                   scan=lambda pid: {"focus": entry, "cands": [entry, self.ROW1]}, settle_s=0)
+        nav._run(1, "down"); nav._run(1, "down")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class GtkActions(unittest.TestCase):
+    def test_parse(self):
+        for w in ("menu", "add", "back", "tab-next", "tab-prev"):
+            self.assertEqual(core.parse_action("gtk:" + w), {"type": "gtk", "what": w})
+            self.assertEqual(core.action_to_text(core.parse_action("gtk:" + w)), "gtk:" + w)
+        self.assertIsNone(core.parse_action("gtk:reboot"))
+
+    def test_default_keymap_has_gtk_exceptions_and_is_valid(self):
+        entries, errors = core.normalise(core.default_keymap())
+        self.assertEqual(errors, [])
+        for key, text in (("KEY_CHANNELUP", "gtk:tab-next"), ("KEY_CHANNELDOWN", "gtk:tab-prev"),
+                          ("KEY_STOPCD", "gtk:menu"), ("KEY_EJECTCD", "gtk:add"), ("KEY_BACK", "gtk:back")):
+            self.assertEqual(entries[key]["apps"][0][0], core.GTK_ANY)
+            self.assertEqual(core.action_to_text(entries[key]["apps"][0][1]["tap"]), text)
+
+    def test_gtk_exception_applies_only_to_windows_with_an_app_id(self):
+        entries, _ = core.normalise({"KEY_STOPCD": {"tap": "KEY_HOMEPAGE", "apps": {
+            "steam": {"tap": "KEY_F1"}, core.GTK_ANY: {"tap": "gtk:menu"}}}})
+
+        class F:
+            def __init__(self, f): self.f = f
+            def current(self): return self.f
+        def pick(app_id, cls=""):
+            r = core.Router.__new__(core.Router)
+            r.focus = F({"pid": 1, "class": cls, "app_id": app_id, "title": "", "comm": "x"})
+            return core.action_to_text(r._resolve(entries["KEY_STOPCD"])[0]["tap"])
+        self.assertEqual(pick("org.gnome.Podcasts"), "gtk:menu")
+        self.assertEqual(pick("steam"), "KEY_F1")          # the specific exception comes first
+        self.assertEqual(pick("", "firefox"), "KEY_HOMEPAGE")

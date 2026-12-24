@@ -13,6 +13,16 @@ const IFACE = `<node>
       <arg type="i" direction="in" name="pid"/>
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="SetPanel">
+      <arg type="s" direction="in" name="app_id"/>
+      <arg type="s" direction="in" name="side"/>
+      <arg type="i" direction="in" name="width_px"/>
+      <arg type="b" direction="out" name="ok"/>
+    </method>
+    <method name="HidePanel">
+      <arg type="s" direction="in" name="app_id"/>
+      <arg type="b" direction="out" name="ok"/>
+    </method>
   </interface>
 </node>`;
 
@@ -47,5 +57,39 @@ export default class FocusPidExtension extends Extension {
             }
         }
         return false;
+    }
+
+    _byAppId(appId) {
+        for (const actor of global.get_window_actors()) {
+            const w = actor.meta_window;
+            if (w && w.get_gtk_application_id() === appId)
+                return w;
+        }
+        return null;
+    }
+
+    // The app's window as a full-height panel on one side of the screen, above the others, focused.
+    SetPanel(appId, side, widthPx) {
+        const w = this._byAppId(appId);
+        if (!w)
+            return false;
+        if (w.minimized)
+            w.unminimize();
+        const area = w.get_work_area_current_monitor();
+        const width = Math.min(Math.max(widthPx, 200), area.width);
+        const x = side === 'left' ? area.x : area.x + area.width - width;
+        w.move_resize_frame(true, x, area.y, width, area.height);
+        w.make_above();
+        w.activate(global.get_current_time());
+        return true;
+    }
+
+    HidePanel(appId) {
+        const w = this._byAppId(appId);
+        if (!w)
+            return false;
+        w.unmake_above();
+        w.minimize();
+        return true;
     }
 }

@@ -113,7 +113,8 @@ def status(_q=None):
              if (ln.startswith("[dry-run] ") or ln.startswith("[launch] ")) and "mode" not in ln]
     return {"target": target, "source": source, "service": active, "link": link, "on_screen": on_screen,
             "dry_run": core.DRYRUN_FILE.exists(), "would": would[-10:],
-            "hide_pointer": not core.POINTER_FILE.exists()}
+            "hide_pointer": not core.POINTER_FILE.exists(), "info": core.info_settings(),
+            "smart_arrows": not core.NAV_OFF_FILE.exists()}
 
 
 def discover(_q=None):
@@ -591,7 +592,7 @@ def do_keymap(data):
         for sub in [spec] + [s for _, s in spec.get("apps", [])]:
             for slot in ("tap", "long"):
                 act = sub[slot]
-                if act and act["type"] == "app" and core.desktop_path(act["id"]) is None:
+                if act and act["type"] in ("app", "panel") and core.desktop_path(act["id"]) is None:
                     errors.append(f"{key}: application {act['id']} is not installed")
     if errors:
         return {"ok": False, "message": "; ".join(errors[:5])}
@@ -636,6 +637,39 @@ def do_pointer(data):
     return {"ok": True, "message": "mouse pointer will be " + ("hidden on remote presses" if hide else "left alone")}
 
 
+def do_info(data):
+    """The info key: on/off and how long the panel stays (0 = until the key is pressed again)."""
+    enabled, seconds = data.get("enabled"), data.get("seconds")
+    if not isinstance(enabled, bool) or isinstance(seconds, bool) or not isinstance(seconds, int) \
+            or not 0 <= seconds <= 600:
+        return {"ok": False, "message": "invalid value (seconds: 0 to 600)"}
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        core.INFO_FILE.write_text(json.dumps({"enabled": enabled, "seconds": seconds}))
+    except OSError as exc:
+        return {"ok": False, "message": str(exc)}
+    if not enabled:
+        return {"ok": True, "message": "the info key does nothing"}
+    return {"ok": True, "message": "the info panel stays until the key is pressed again" if seconds == 0
+            else f"the info panel stays {seconds} s"}
+
+
+def do_nav(data):
+    """on=True: in GTK windows the arrows reach the next widget even when GTK leaves the focus (default)."""
+    on = data.get("on")
+    if not isinstance(on, bool):
+        return {"ok": False, "message": "invalid value"}
+    try:
+        if on:
+            core.NAV_OFF_FILE.unlink(missing_ok=True)
+        else:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            core.NAV_OFF_FILE.touch()
+    except OSError as exc:
+        return {"ok": False, "message": str(exc)}
+    return {"ok": True, "message": "smart arrows " + ("on" if on else "off")}
+
+
 def do_keymap_reset(_data):
     try:
         KEYMAP_FILE.unlink()
@@ -658,7 +692,7 @@ def recent(_q=None):
 
 POST = {"/api/pair": do_pair, "/api/connect": do_connect, "/api/service": do_service,
         "/api/keymap": do_keymap, "/api/keymap/reset": do_keymap_reset, "/api/dryrun": do_dryrun,
-        "/api/pointer": do_pointer, "/api/remote": do_remote,
+        "/api/pointer": do_pointer, "/api/info": do_info, "/api/nav": do_nav,"/api/remote": do_remote,
         "/api/remote/model": do_remote_model}
 GET = {"/api/status": status, "/api/discover": discover, "/api/keymap": get_keymap,
        "/api/recent": recent, "/api/apps": list_apps, "/api/events": events,

@@ -984,7 +984,9 @@ def main():
         if not run["entering"]:
             Gtk.main_quit()
         else:
-            GLib.timeout_add_seconds(int(os.environ.get("CEC_INFO_SECONDS", SHOW_SECONDS)), deadline)   # shown for a while, then away
+            stay = int(os.environ.get("CEC_INFO_SECONDS", SHOW_SECONDS))
+            if stay > 0:    # 0 = it stays until the key is pressed again
+                GLib.timeout_add_seconds(stay, deadline)   # shown for a while, then away
         return False
 
     def deadline():

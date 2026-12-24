@@ -2,3 +2,4 @@ android/sdk/
 android/build/
 *.keystore
 *.jks
+__pycache__/

@@ -113,6 +113,68 @@
       ]
     },
     {
+      "id": "gtk",
+      "name": "Per-app defaults (GTK apps, Steam, ES-DE, YouTube TV)",
+      "default": true,
+      "source": "GTK/libadwaita apps share one layout (header bar with a menu and a + button, page tabs, content); Steam and ES-DE shortcuts as used on the test machine",
+      "actions": [
+        {
+          "id": "gtk_back",
+          "label": "Back (the back button of the window)",
+          "help": "GTK apps: the back button of the header bar (Backspace if there is none). ES-DE: Backspace. Steam and MKW: Esc. Elsewhere: Backspace",
+          "target": "KEY_BACKSPACE",
+          "apps": {
+            "es-de": "KEY_BACKSPACE",
+            "steam": "KEY_ESC",
+            "mkw-recomp": "KEY_ESC",
+            "@gtk": "gtk:back"
+          }
+        },
+        {
+          "id": "gtk_tabnext",
+          "label": "Next tab (P+)",
+          "help": "GTK apps: next page tab. Steam: F7. YouTube TV: right. Elsewhere: next track",
+          "target": "KEY_NEXTSONG",
+          "apps": {
+            "steam": "KEY_F7",
+            "YouTube_TV": "KEY_RIGHT",
+            "@gtk": "gtk:tab-next"
+          }
+        },
+        {
+          "id": "gtk_tabprev",
+          "label": "Previous tab (P-)",
+          "help": "GTK apps: previous page tab. Steam: F6. YouTube TV: left. Elsewhere: previous track",
+          "target": "KEY_PREVIOUSSONG",
+          "apps": {
+            "steam": "KEY_F6",
+            "YouTube_TV": "KEY_LEFT",
+            "@gtk": "gtk:tab-prev"
+          }
+        },
+        {
+          "id": "gtk_menu",
+          "label": "Options (the ⋯ menu, red R)",
+          "help": "GTK apps: the menu button of the header bar. Steam: F1. ES-DE: Esc (main menu). Elsewhere: Shift+F10, the context menu (a right click)",
+          "target": "KEY_LEFTSHIFT+KEY_F10",
+          "apps": {
+            "steam": "KEY_F1",
+            "es-de": "KEY_ESC",
+            "@gtk": "gtk:menu"
+          }
+        },
+        {
+          "id": "gtk_add",
+          "label": "The + button (green G)",
+          "help": "GTK apps: the add / new button of the header bar. Elsewhere: Ctrl+N",
+          "target": "KEY_LEFTCTRL+KEY_N",
+          "apps": {
+            "@gtk": "gtk:add"
+          }
+        }
+      ]
+    },
+    {
       "id": "desktop",
       "name": "Desktop and media",
       "default": false,

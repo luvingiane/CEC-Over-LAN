@@ -13,23 +13,26 @@ sends it the remote's D-pad over a local socket instead of injecting arrow keys:
 The window never takes the keyboard focus (it is shown by Xwayland as a dock-type window with
 "input = false"), so the text goes to the application that was in front. Characters are typed
 with a virtual keyboard of its own (uinput), so the layout of the machine matters: the tables
-below cover Italian ("it") and US ("us"); the layout is read from GNOME, or CEC_OSK_LAYOUT.
+below cover Italian, British (both with their Mac variant) and US; the layout is read from GNOME, or CEC_OSK_LAYOUT.
 
 The model (OskModel) and the typing tables have no GTK dependency and are unit-tested;
 GTK is imported only when the window is built.
 """
+import ast
 import os
 import re
 import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+TOP_FILE = Path(os.environ.get("CEC_STATE_DIR", Path.home() / "cec-over-lan")) / "osk-top"   # exists = shown at the top
 SOCKET_NAME = "\0cec-over-lan-osk-%d" % os.getuid()  # abstract socket: one instance, no file
 
 # ---------------------------------------------------------------- layout model (no GTK)
 # A key is (label, kind, value, width). kinds: char, shift, layer, space, backspace, enter,
-# left, right, close. Widths are relative; the real size follows the screen.
+# left, right, layout (next GNOME input source), move (top / bottom of the screen), close. Widths are relative; the real size follows the screen.
 
 
 def _chars(text, width=2):
@@ -41,8 +44,8 @@ LOWER = [
     _chars("qwertyuiop"),
     _chars("asdfghjkl") + [("⏎", "enter", None, 3)],
     [("⇧", "shift", None, 3)] + _chars("zxcvbnm") + _chars(".,"),
-    [("?123", "layer", "symbols", 3), ("◀", "left", None, 2),
-     ("space", "space", None, 8), ("▶", "right", None, 2), ("✕", "close", None, 3)],
+    [("?123", "layer", "symbols", 3), ("🌐", "layout", None, 2), ("◀", "left", None, 2),
+     ("space", "space", None, 6), ("▶", "right", None, 2), ("⇅", "move", None, 2), ("✕", "close", None, 3)],
 ]
 UPPER = [
     LOWER[0],
@@ -57,8 +60,8 @@ SYMBOLS = [
     _chars("+=/:;\"'") + [("←", "left", None, 2), ("→", "right", None, 2),
                           ("⏎", "enter", None, 3)],
     [("⇧", "shift", None, 3)] + _chars(".,!?") + _chars("-_@"),
-    [("ABC", "layer", "lower", 3), ("◀", "left", None, 2),
-     ("space", "space", None, 8), ("▶", "right", None, 2), ("✕", "close", None, 3)],
+    [("ABC", "layer", "lower", 3), ("🌐", "layout", None, 2), ("◀", "left", None, 2),
+     ("space", "space", None, 6), ("▶", "right", None, 2), ("⇅", "move", None, 2), ("✕", "close", None, 3)],
 ]
 LAYERS = {"lower": LOWER, "upper": UPPER, "symbols": SYMBOLS}
 
@@ -116,7 +119,7 @@ class OskModel:
             if self.layer == "upper":
                 self.layer = "lower"  # one-shot shift
             return action
-        return {"type": kind}  # space, backspace, enter, left, right, close
+        return {"type": kind}  # space, backspace, enter, left, right, layout, move, close
 
 
 # ---------------------------------------------------------------- typing tables (no GTK)
@@ -134,7 +137,7 @@ TABLES = {
            ";": ("KEY_SEMICOLON", ()), "\"": ("KEY_APOSTROPHE", SH), "'": ("KEY_APOSTROPHE", ()),
            "!": ("KEY_1", SH), "@": ("KEY_2", SH), "#": ("KEY_3", SH), "&": ("KEY_7", SH),
            "*": ("KEY_8", SH), "(": ("KEY_9", SH), ")": ("KEY_0", SH)},
-    # Italian layout (written from knowledge of the xkb "it" layout: to be verified by typing)
+    # Italian layout
     "it": {**LETTERS, **DIGITS,
            ".": ("KEY_DOT", ()), ",": ("KEY_COMMA", ()), "-": ("KEY_SLASH", ()),
            "_": ("KEY_SLASH", SH), "+": ("KEY_RIGHTBRACE", ()), "=": ("KEY_0", SH),
@@ -143,25 +146,58 @@ TABLES = {
            "!": ("KEY_1", SH), "@": ("KEY_SEMICOLON", ALTGR), "#": ("KEY_APOSTROPHE", ALTGR),
            "&": ("KEY_6", SH), "*": ("KEY_RIGHTBRACE", SH), "(": ("KEY_8", SH), ")": ("KEY_9", SH)},
 }
+# British: " and @ swapped with respect to US, # on its own key; the Mac variant keeps them as in US, # is AltGr+3
+TABLES["gb"] = {**TABLES["us"], "\"": ("KEY_2", SH), "@": ("KEY_APOSTROPHE", SH), "#": ("KEY_BACKSLASH", ())}
+TABLES["gb+mac"] = {**TABLES["us"], "#": ("KEY_3", ALTGR)}
+# Italian (Macintosh), an old QZERTY: from xkb macintosh_vndr/it. Digits are shifted, w / z swapped, m next to l
+TABLES["it+mac"] = {
+    **LETTERS, **{d: ("KEY_" + d, SH) for d in "1234567890"},
+    "w": ("KEY_Z", ()), "W": ("KEY_Z", SH), "z": ("KEY_W", ()), "Z": ("KEY_W", SH),
+    "m": ("KEY_SEMICOLON", ()), "M": ("KEY_SEMICOLON", SH),
+    ",": ("KEY_M", ()), "?": ("KEY_M", SH), ";": ("KEY_COMMA", ()), ".": ("KEY_COMMA", SH),
+    ":": ("KEY_DOT", ()), "/": ("KEY_DOT", SH), "!": ("KEY_SLASH", SH), "-": ("KEY_MINUS", ()), "_": ("KEY_MINUS", SH),
+    "=": ("KEY_EQUAL", ()), "+": ("KEY_EQUAL", SH), "*": ("KEY_RIGHTBRACE", SH),
+    "@": ("KEY_GRAVE", ()), "#": ("KEY_GRAVE", SH), "&": ("KEY_1", ()), "\"": ("KEY_2", ()), "'": ("KEY_3", ()),
+    "(": ("KEY_4", ()), ")": ("KEY_7", ())}
 SPECIAL = {"space": "KEY_SPACE", "backspace": "KEY_BACKSPACE", "enter": "KEY_ENTER",
            "left": "KEY_LEFT", "right": "KEY_RIGHT"}
 
 
-def detect_layout():
-    """'it' or 'us' (anything unknown is treated as 'us')."""
-    forced = os.environ.get("CEC_OSK_LAYOUT")
-    if forced in TABLES:
-        return forced
-    for schema_key in ("mru-sources", "sources"):
+def input_sources():
+    """GNOME's keyboard layouts as (in the order of the settings, most recently used first): names like "it", "gb+mac".
+    The first of the second list is the one in use."""
+    found = []
+    for schema_key in ("sources", "mru-sources"):
         try:
             out = subprocess.run(["gsettings", "get", "org.gnome.desktop.input-sources", schema_key],
                                  capture_output=True, text=True, timeout=3).stdout
-        except (subprocess.TimeoutExpired, OSError):
-            continue
-        m = re.search(r"\('xkb',\s*'([a-z]+)", out)
-        if m:
-            return m.group(1) if m.group(1) in TABLES else "us"
-    return "us"
+            pairs = ast.literal_eval(re.sub(r"^@a\(ss\)\s*", "", out.strip()) or "[]")
+        except (subprocess.TimeoutExpired, OSError, ValueError, SyntaxError):
+            pairs = []
+        found.append([name for kind, name in pairs if kind == "xkb"])
+    sources, mru = found
+    # as GNOME Shell does: the used ones first, then the others in the order of the settings
+    return sources, [n for n in mru if n in sources] + [n for n in sources if n not in mru]
+
+
+def next_layout_taps(sources, mru):
+    """How many times Space is tapped with Super held to reach the layout after the one in use (0 = only one)."""
+    if len(sources) < 2:
+        return 0
+    return mru.index(sources[(sources.index(mru[0]) + 1) % len(sources)])
+
+
+def table_name(layout):
+    """The typing table for a layout: its own, that of the layout without the variant, or US."""
+    return next((n for n in (layout, layout.split("+")[0]) if n in TABLES), "us")
+
+
+def detect_layout():
+    """The layout in use in GNOME ("it", "gb+mac"...), or CEC_OSK_LAYOUT."""
+    forced = os.environ.get("CEC_OSK_LAYOUT")
+    if forced in TABLES:
+        return forced
+    return (input_sources()[1] or ["us"])[0]
 
 
 GAP = 8                    # gap between keys, in pixels
@@ -182,12 +218,13 @@ class Typist:
     """Types characters through a virtual keyboard of its own."""
 
     def __init__(self, layout):
-        self.table = TABLES[layout]
+        self.table = TABLES[table_name(layout)]
         self.ui = None
 
     def open(self):
         from evdev import UInput, ecodes as e
-        names = {n for ks, mods in self.table.values() for n in (ks, *mods)} | set(SPECIAL.values())
+        names = {n for t in TABLES.values() for ks, mods in t.values() for n in (ks, *mods)} | set(SPECIAL.values())
+        names.add("KEY_LEFTMETA")
         self.e = e
         self.ui = UInput({e.EV_KEY: sorted(getattr(e, n) for n in names)},
                          name="TV Remote OSK (CEC-Over-LAN)")
@@ -204,6 +241,22 @@ class Typist:
             ui.write(e.EV_KEY, getattr(e, m), 0)
         ui.syn()
         time.sleep(0.01)
+
+    def next_layout(self):
+        """Super+Space in GNOME's own switcher, as many times as needed. False when there is nothing to switch to."""
+        taps = next_layout_taps(*input_sources())
+        if not taps:
+            return False
+        e, ui = self.e, self.ui
+        ui.write(e.EV_KEY, e.KEY_LEFTMETA, 1)
+        ui.syn()
+        for _ in range(taps):
+            time.sleep(0.05)
+            self._tap("KEY_SPACE")
+        time.sleep(0.05)
+        ui.write(e.EV_KEY, e.KEY_LEFTMETA, 0)
+        ui.syn()
+        return True
 
     def do(self, action):
         if action["type"] == "char" and action["char"] in self.table:
@@ -238,7 +291,8 @@ HINTS = [("OK", "g-round", "types"), ("\u25c0 \u25b2 \u25bc \u25b6", "g-pill", "
 
 
 def hint_bar(Gtk, layout):
-    """One line under the top edge: each remote button as a small glyph followed by its job."""
+    """One line under the top edge: each remote button as a small glyph followed by its job.
+    Returns the line and the label with the layout, which changes with it."""
     bar = Gtk.Box(spacing=10)
     bar.set_halign(Gtk.Align.CENTER)
     for glyph, css, job in HINTS:
@@ -252,14 +306,21 @@ def hint_bar(Gtk, layout):
     tail = Gtk.Label(label=f"layout: {layout}")
     tail.get_style_context().add_class("title")
     bar.pack_start(tail, False, False, 0)
-    return bar
+    return bar, tail
+
+
+def strut(height, screen_width, top):
+    """_NET_WM_STRUT_PARTIAL: the strip of the screen kept free, so maximized windows shrink instead of being covered."""
+    edges = [0, 0, height, 0] if top else [0, 0, 0, height]
+    span = [0, screen_width - 1]
+    return edges + [0, 0, 0, 0] + (span + [0, 0] if top else [0, 0] + span)
 
 
 def main():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
-    from gi.repository import Gdk, GLib, Gtk
+    from gi.repository import Gdk, GdkX11, GLib, Gtk  # noqa: F401  (GdkX11 gives get_xid)
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
@@ -296,7 +357,8 @@ def main():
     outer.set_margin_end(16)
     outer.set_margin_top(12)
     outer.set_margin_bottom(0)        # flush with the bottom edge of the screen
-    outer.pack_start(hint_bar(Gtk, layout), False, False, 0)
+    bar, layout_label = hint_bar(Gtk, layout)
+    outer.pack_start(bar, False, False, 0)
     board = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
     outer.pack_start(board, False, False, 0)
     win.add(outer)
@@ -339,6 +401,12 @@ def main():
             action = model.press()
             if action and action["type"] == "close":
                 Gtk.main_quit()
+            elif action and action["type"] == "move":
+                TOP_FILE.unlink() if TOP_FILE.exists() else TOP_FILE.touch()
+                place()
+            elif action and action["type"] == "layout":
+                if not os.environ.get("CEC_OSK_LAYOUT") and typist.next_layout():
+                    GLib.timeout_add(500, layout_changed)   # GNOME writes the new order a moment later
             elif action:
                 typist.do(action)
             if model.layer != before:
@@ -351,11 +419,29 @@ def main():
             Gtk.main_quit()
         return True
 
+    def layout_changed():
+        now = detect_layout()
+        typist.table = TABLES[table_name(now)]
+        layout_label.set_text(f"layout: {now}")
+        return False
+
+    def place():
+        """As wide as the screen, flush with the bottom edge (or the top one), its strip kept free of other windows."""
+        top = TOP_FILE.exists()
+        height = win.get_preferred_size()[1].height
+        win.resize(geo.width, height)
+        win.move(geo.x, geo.y if top else geo.y + geo.height - height)
+        scale = win.get_scale_factor()      # the property is in X pixels
+        values = ", ".join(map(str, strut(height * scale, geo.width * scale, top)))
+        try:    # GDK 3 has no call for it; without xprop the keyboard only covers the windows, as before
+            subprocess.run(["xprop", "-id", str(win.get_window().get_xid()), "-f", "_NET_WM_STRUT_PARTIAL", "32c",
+                            "-set", "_NET_WM_STRUT_PARTIAL", values], timeout=3, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     render()
     win.show_all()
-    size = win.get_preferred_size()[1]
-    win.resize(geo.width, size.height)                              # as wide as the screen
-    win.move(geo.x, geo.y + geo.height - size.height)               # and flush with the bottom edge
+    place()
     GLib.io_add_watch(sock.fileno(), GLib.IO_IN, on_message)
 
     snapshot = os.environ.get("CEC_OSK_SNAPSHOT")  # diagnostics: save a picture of the window

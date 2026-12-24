@@ -459,7 +459,7 @@ class OskModelTests(unittest.TestCase):
         self.assertEqual(m.key[1], "layer")
         m.press()                              # ABC
         self.assertEqual(m.layer, "lower")
-        for col, kind in ((2, "space"), (1, "left"), (3, "right"), (4, "close")):
+        for col, kind in ((1, "layout"), (2, "left"), (3, "space"), (4, "right"), (5, "move"), (6, "close")):
             m.row, m.col = 4, col
             self.assertEqual(m.press(), {"type": kind})
         m.row, m.col = 0, 10
@@ -507,6 +507,21 @@ class OskModelTests(unittest.TestCase):
             widest = max(sum(k[3] for k in row) * osk.key_unit(width) + osk.GAP * (len(row) - 1)
                          for rows in osk.LAYERS.values() for row in rows)
             self.assertLess(widest, width, width)
+
+    def test_next_layout_counts_the_taps_in_gnomes_recently_used_order(self):
+        sources = ["it", "gb", "it+mac", "gb+mac"]
+        self.assertEqual(osk.next_layout_taps(sources, ["it", "gb", "it+mac", "gb+mac"]), 1)
+        self.assertEqual(osk.next_layout_taps(sources, ["gb", "it", "it+mac", "gb+mac"]), 2)     # after gb comes it+mac
+        self.assertEqual(osk.next_layout_taps(sources, ["gb+mac", "it+mac", "gb", "it"]), 3)     # after the last, the first
+        self.assertEqual(osk.next_layout_taps(["it"], ["it"]), 0)
+
+    def test_typing_table_of_a_layout(self):
+        self.assertEqual([osk.table_name(n) for n in ("it", "it+mac", "gb", "gb+mac", "de")],
+                         ["it", "it+mac", "gb", "gb+mac", "us"])
+
+    def test_the_strip_kept_free_is_on_the_side_of_the_keyboard(self):
+        self.assertEqual(osk.strut(820, 3424, top=False), [0, 0, 0, 820, 0, 0, 0, 0, 0, 0, 0, 3423])
+        self.assertEqual(osk.strut(820, 3424, top=True), [0, 0, 820, 0, 0, 0, 0, 0, 0, 3423, 0, 0])
 
     def test_layout_can_be_forced(self):
         import os
